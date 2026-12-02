@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from datetime import timedelta
 
 import aiohttp
@@ -41,6 +42,7 @@ class WhiskerDataUpdateCoordinator(DataUpdateCoordinator[dict[str, DeviceState]]
         self._last_update_success: bool | None = None
         self._ws_manager: WhiskerWebSocketManager | None = None
         self._ws_connected = False
+        self._last_voltage_push = 0.0
 
     @callback
     def _handle_voltage_update(self, station_id: str, voltage_data: VoltageData) -> None:
@@ -53,13 +55,17 @@ class WhiskerDataUpdateCoordinator(DataUpdateCoordinator[dict[str, DeviceState]]
             if device_state.station_id == station_id:
                 # Update the voltage reading
                 device_state.voltage = VoltageReading(
-                    voltage=voltage_data.voltage,
-                    voltage_hi=voltage_data.voltage_hi,
-                    voltage_lo=voltage_data.voltage_lo,
+                    voltage=round(voltage_data.voltage, 1),
+                    voltage_hi=round(voltage_data.voltage_hi, 1),
+                    voltage_lo=round(voltage_data.voltage_lo, 1),
                     average_peaks_max=voltage_data.average_peaks_max,
                 )
-                # Trigger an update for listeners
-                self.async_set_updated_data(self.data)
+                # The hub sends about four readings a second; publish at most one
+                # every 10 seconds so the recorder is not flooded.
+                now = time.monotonic()
+                if now - self._last_voltage_push >= 10:
+                    self._last_voltage_push = now
+                    self.async_set_updated_data(self.data)
                 break
 
     async def _connect_websocket(self, data: dict[str, DeviceState]) -> None:

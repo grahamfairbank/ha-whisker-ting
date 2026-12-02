@@ -75,27 +75,36 @@ class WhiskerWebSocket:
         """Return True if connected."""
         return self._connected
 
+    @staticmethod
+    def _frame(payload: list) -> bytes:
+        """Frame a SignalR MessagePack message: VarInt length prefix + packed array.
+
+        The hub ignores messages whose length prefix does not match the payload.
+        """
+        body = msgpack.packb(payload, use_bin_type=True)
+        length = len(body)
+        prefix = bytearray()
+        while True:
+            byte = length & 0x7F
+            length >>= 7
+            if length:
+                prefix.append(byte | 0x80)
+            else:
+                prefix.append(byte)
+                break
+        return bytes(prefix) + body
+
     def _encode_invocation(self, method: str, args: list) -> bytes:
         """Encode a SignalR invocation message."""
         self._message_id += 1
-        # SignalR MessagePack invocation format:
-        # {1: [type, headers, invocationId, target, arguments]}
-        # Type 1 = INVOCATION (not streaming)
-        message = {
-            1: [
-                MSG_TYPE_INVOCATION,
-                {},  # headers
-                str(self._message_id),  # invocationId
-                method,
-                args,
-            ]
-        }
-        return msgpack.packb(message, use_bin_type=True)
+        # SignalR MessagePack invocation: [type, headers, invocationId, target, arguments]
+        return self._frame(
+            [MSG_TYPE_INVOCATION, {}, str(self._message_id), method, args]
+        )
 
     def _encode_ping(self) -> bytes:
-        """Encode a SignalR ping message."""
-        # Ping is just {1: [6]}
-        return msgpack.packb({1: [MSG_TYPE_PING]}, use_bin_type=True)
+        """Encode a SignalR ping message ([6])."""
+        return self._frame([MSG_TYPE_PING])
 
     def _decode_voltage_data(self, data: bytes) -> VoltageData | None:
         """Decode voltage data from MessagePack message."""
@@ -305,7 +314,10 @@ class WhiskerWebSocket:
                             time_since_update,
                         )
                         self._connected = False
-                        # Trigger reconnect via callback
+                        # Close this socket so the hub drops the old stream, then reconnect
+                        self._shutting_down = True  # stops the receive loop firing a second reconnect
+                        if self._ws and not self._ws.closed:
+                            await self._ws.close()
                         if self._on_disconnect:
                             self._on_disconnect(self._station_id)
                         break
